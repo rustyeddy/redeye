@@ -1,4 +1,5 @@
-<div id="camera-section" class="card">
+<div id="camera-section" class="card"
+     {{- if .Pending}} hx-get="/api/cameras" hx-trigger="load delay:3s" hx-target="this" hx-swap="outerHTML"{{end}}>
   <h3>Camera</h3>
   {{if .Message}}<p class="form-message">{{.Message}}</p>{{end}}
   <form hx-post="/api/camera/device"

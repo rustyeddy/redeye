@@ -91,6 +91,9 @@ func GetCam(device string) (cam *Cam, err error) {
 		cam.cap, err = gocv.VideoCaptureFile(camstr)
 	}
 	if err != nil {
+		if cam.cap != nil {
+			cam.cap.Close() // don't leak the handle on a failed open
+		}
 		return nil, err
 	}
 
@@ -180,7 +183,9 @@ func (cam *Cam) Close() error {
 	close(cam.quit)
 	cam.wg.Wait() // wait for goroutine before freeing Mats
 	cam.cap.Close()
-	cam.frames.Close()
+	if cam.frames != nil { // nil if Play was never called
+		cam.frames.Close()
+	}
 	return nil
 }
 
@@ -358,8 +363,10 @@ func (v *VideoFile) Snap(file string) error {
 
 func (v *VideoFile) Close() error {
 	close(v.quit)
-	v.wg.Wait() // wait for goroutine before freeing Mats
-	v.frames.Close()
+	v.wg.Wait()          // wait for goroutine before freeing Mats
+	if v.frames != nil { // nil if Play was never called
+		v.frames.Close()
+	}
 	return v.VideoCapture.Close()
 }
 

@@ -59,6 +59,9 @@ func (w *Window) Play() (outQ chan *Frame) {
 				if !ok {
 					return
 				}
+				if f == nil {
+					continue // drain marker sent by Capture
+				}
 				w.IMShow(*f.Mat)
 			}
 			// Pump the event loop. For static images (WaitTime==0) poll in
