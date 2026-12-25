@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"sync"
 	"syscall"
 
 	"github.com/rustyeddy/redeye"
@@ -80,13 +79,10 @@ func main() {
 	}
 
 	// Determine the imgsrc
-	imgsrc := startImgSrc(config)
-	defer imgsrc.Close()
-
-	// Register the source as the snap target if it supports snapping.
-	if s, ok := imgsrc.(redeye.Snapper); ok {
-		redeye.SetSnapper(s)
-	}
+	// Capture owns the source from here on. It is deferred first so that it
+	// closes last, after the outputs have finished with its frames.
+	capture := redeye.NewCapture(startImgSrc(config))
+	defer capture.Close()
 
 	// Start MQTT messenger if a broker is configured.
 	if config.MQTTBroker != "" {
@@ -126,7 +122,7 @@ func main() {
 	outputs = append(outputs, mjpeg.Play())
 	outputs = append(outputs, w.Play())
 
-	runFrames(imgsrc, outputs, done)
+	capture.Run(outputs, redeye.CameraSwitch(), done)
 
 	// For a static image, hold the window open until the user presses a key
 	// or the process is interrupted. Only the Window goroutine calls WaitKey;
@@ -139,79 +135,39 @@ func main() {
 	}
 }
 
-// runFrames feeds frames from imgsrc through the active pipeline to all outputs.
-// It listens for camera hot-swap requests on redeye.CameraSwitch(): on receipt
-// it closes the current source, opens the new one, and resumes without restart.
-func runFrames(imgsrc redeye.ImgSrc, outputs []chan *redeye.Frame, done <-chan struct{}) {
-	for {
-		frameQ := imgsrc.Play()
-		newDevice := ""
-	stream:
-		for {
-			select {
-			case <-done:
-				return
-			case device := <-redeye.CameraSwitch():
-				newDevice = device
-				break stream
-			case f, ok := <-frameQ:
-				if !ok {
-					return
-				}
-				for _, flt := range redeye.GetPipeline().Filters {
-					f = flt.Filter(f)
-				}
-				var wg sync.WaitGroup
-				for _, outQ := range outputs {
-					wg.Add(1)
-					go func(ch chan *redeye.Frame) {
-						defer wg.Done()
-						ch <- f
-					}(outQ)
-				}
-				wg.Wait()
-			}
-		}
-
-		// Close current camera first, then open the new one.
-		imgsrc.Close()
-		newCam, err := redeye.GetCam(newDevice)
-		if err != nil {
-			slog.Error("camera switch failed", "device", newDevice, "err", err)
-			return
-		}
-		imgsrc = newCam
-		redeye.Config.VideoDevice = newDevice
-		if s, ok := imgsrc.(redeye.Snapper); ok {
-			redeye.SetSnapper(s)
-		}
-		slog.Info("camera switched", "device", newDevice)
-	}
-}
-
-func startImgSrc(config *redeye.Configuration) (imgsrc redeye.ImgSrc) {
-	var err error
-
+// startImgSrc opens the configured source. It also returns the camera device in
+// use ("" if the source is not a camera) and a function that reopens the source.
+func startImgSrc(config *redeye.Configuration) (imgsrc redeye.ImgSrc, device string, reopen redeye.SourceOpener) {
 	config.WaitTime = 10
-	if config.Image != "" {
-		imgsrc, err = redeye.GetImg(config.Image)
+	isCamera := false
+	switch {
+	case config.Image != "":
 		config.WaitTime = 0
-	} else if config.RTSPUrl != "" {
-		imgsrc, err = redeye.GetRTSP(config.RTSPUrl)
-	} else if config.Video != "" {
-		imgsrc, err = redeye.GetVideo(config.Video)
-	} else {
-		imgsrc, err = redeye.GetCam(config.VideoDevice)
-		if err != nil {
-			slog.Warn("no camera available, starting without video", "device", config.VideoDevice, "err", err)
-			return redeye.NewNullSrc()
-		}
+		path := config.Image
+		reopen = func() (redeye.ImgSrc, error) { return redeye.GetImg(path) }
+	case config.RTSPUrl != "":
+		url := config.RTSPUrl
+		reopen = func() (redeye.ImgSrc, error) { return redeye.GetRTSP(url) }
+	case config.Video != "":
+		path := config.Video
+		reopen = func() (redeye.ImgSrc, error) { return redeye.GetVideo(path) }
+	default:
+		isCamera = true
+		device = config.VideoDevice
+		dev := device
+		reopen = func() (redeye.ImgSrc, error) { return redeye.GetCam(dev) }
 	}
+
+	imgsrc, err := reopen()
 	if err != nil {
+		if isCamera {
+			slog.Warn("no camera available, starting without video", "device", device, "err", err)
+			return redeye.NewNullSrc(), "", nil
+		}
 		slog.Error("failed to open source", "err", err)
 		os.Exit(1)
 	}
-	return imgsrc
+	return imgsrc, device, reopen
 }
 
 func startWindows(config *redeye.Configuration) (w *redeye.Window) {

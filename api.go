@@ -16,7 +16,7 @@ type Snapper interface {
 	Snap(file string) error
 }
 
-// activeSnapper is set once at startup by SetSnapper; nil means no source is running.
+// activeSnapper is maintained by Capture via SetSnapper; nil means no source is running.
 var activeSnapper atomic.Pointer[Snapper]
 
 // cameraSwitchCh carries hot-swap requests from the API to the frame loop in main.
@@ -26,6 +26,22 @@ var cameraSwitchCh = make(chan string, 1)
 // The frame loop in main should select on this channel and reopen the camera when
 // a value arrives.
 func CameraSwitch() <-chan string { return cameraSwitchCh }
+
+// requestCameraSwitch queues a hot-swap without blocking. A newer request
+// replaces one the frame loop has not picked up yet.
+func requestCameraSwitch(device string) {
+	for {
+		select {
+		case cameraSwitchCh <- device:
+			return
+		default:
+		}
+		select {
+		case <-cameraSwitchCh:
+		default:
+		}
+	}
+}
 
 // SetSnapper registers the active image source as the snap target.
 func SetSnapper(s Snapper) {
@@ -348,11 +364,11 @@ func pluginLoadHandler(w http.ResponseWriter, r *http.Request) {
 func camerasHandler(w http.ResponseWriter, r *http.Request) {
 	cameras := ListCameras()
 	if isHTMX(r) {
-		renderTemplate(w, "cameras.html", cameraData{Cameras: cameras, Current: Config.VideoDevice})
+		renderTemplate(w, "cameras.html", cameraData{Cameras: cameras, Current: ActiveDevice()})
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	writeJSON(w, map[string]any{"cameras": cameras, "current": Config.VideoDevice})
+	writeJSON(w, map[string]any{"cameras": cameras, "current": ActiveDevice()})
 }
 
 // cameraDeviceHandler switches the active camera at runtime.
@@ -365,14 +381,10 @@ func cameraDeviceHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "device is required", http.StatusBadRequest)
 		return
 	}
-	Config.VideoDevice = device
-	select {
-	case cameraSwitchCh <- device:
-	default:
-	}
+	requestCameraSwitch(device)
 	cameras := ListCameras()
 	if isHTMX(r) {
-		renderTemplate(w, "cameras.html", cameraData{Cameras: cameras, Current: device, Message: "Switching to " + device + "…"})
+		renderTemplate(w, "cameras.html", cameraData{Cameras: cameras, Current: ActiveDevice(), Message: "Switching to " + device + "…", Pending: true})
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

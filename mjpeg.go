@@ -35,6 +35,9 @@ func (m *MJPEG) Play() chan *Frame {
 				if !ok {
 					return
 				}
+				if frame == nil {
+					continue // drain marker sent by Capture
+				}
 				buf, err := gocv.IMEncode(".jpg", *frame.Mat)
 				if err != nil {
 					slog.Error("mjpeg encode error", "err", err)

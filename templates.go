@@ -47,6 +47,7 @@ type cameraData struct {
 	Cameras []CameraInfo
 	Current string
 	Message string
+	Pending bool // a switch is in flight; refresh to show the result
 }
 
 // filterEntry is a name/description pair used in filter and pipeline templates.
